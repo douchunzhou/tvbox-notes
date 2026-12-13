@@ -343,12 +343,37 @@ def human_size(n):
     return "%.1f GB" % n
 
 
-def probe_sites(sites, timeout=6, workers=10):
-    """并发探测 http 站点，返回 ({标识: {code,ms,state}}, 统计)
+def classify_body(ctype, body):
+    """按响应体判断这个站点接口"像不像能用的"。
 
-    state: alive(2xx/3xx) / dead(404,410) / unreachable(拒绝连接、DNS失败)
-           / timeout(超时) / error(其他)
-    补源剔除只看 dead + unreachable；精品档只收 alive。
+    返回 cms / js / json_nolist / html / empty / other
+    """
+    ct = (ctype or "").lower()
+    low = body[:4000].decode("utf-8", "ignore").strip().lower()
+    if not low:
+        return "empty"
+    if "json" in ct or low.startswith("{") or low.startswith("["):
+        if '"list"' in low or "vod_" in low or '"code"' in low.replace(" ", ""):
+            return "cms"
+        return "json_nolist"
+    if "javascript" in ct or "ecmascript" in ct:
+        return "js"
+    if "<html" in low or "<!doctype" in low:
+        return "html"
+    return "other"
+
+
+USABLE_KINDS = ("cms", "js")
+
+
+def probe_sites(sites, timeout=6, workers=10):
+    """并发探测 http 站点：状态码 + 内容特征
+
+    返回 ({标识: {code,ms,state,kind,usable}}, 统计)
+      state : alive(2xx/3xx) / dead(404,410) / unreachable(拒绝连接、DNS失败)
+              / timeout(超时) / error(其他码)
+      kind  : cms / js / json_nolist / html / empty / other
+      usable: state==alive 且 kind 属于 cms/js —— 精播档只收这种
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -359,15 +384,23 @@ def probe_sites(sites, timeout=6, workers=10):
         ident = s.get("key") or s.get("name") or api
         t0 = time.time()
         code = None
+        ctype = ""
+        body = b""
         try:
             req = urllib.request.Request(api, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 code = getattr(r, "status", 200)
+                ctype = r.headers.get("Content-Type") or ""
+                body = r.read(4000)
         except urllib.error.HTTPError as e:
             code = e.code
+            try:
+                body = e.read(2000)
+            except Exception:
+                body = b""
         except Exception as e:
             msg = str(e).lower()
-            code = -1 if "timed out" in msg or "timeout" in msg else 0
+            code = -1 if ("timed out" in msg or "timeout" in msg) else 0
         ms = int((time.time() - t0) * 1000)
         if code and 200 <= code < 400:
             state = "alive"
@@ -379,7 +412,9 @@ def probe_sites(sites, timeout=6, workers=10):
             state = "unreachable"
         else:
             state = "error"
-        return ident, {"code": code, "ms": ms, "state": state}
+        kind = classify_body(ctype, body) if state == "alive" else ""
+        usable = state == "alive" and kind in USABLE_KINDS
+        return ident, {"code": code, "ms": ms, "state": state, "kind": kind, "usable": usable}
 
     t0 = time.time()
     try:
@@ -394,6 +429,9 @@ def probe_sites(sites, timeout=6, workers=10):
     stats = {"checked": len(sites), "elapsed_s": round(time.time() - t0, 1)}
     for v in results.values():
         stats[v["state"]] = stats.get(v["state"], 0) + 1
+        if v.get("kind"):
+            stats["kind_" + v["kind"]] = stats.get("kind_" + v["kind"], 0) + 1
+    stats["usable"] = sum(1 for v in results.values() if v.get("usable"))
     return results, stats
 
 
@@ -720,7 +758,7 @@ footer{text-align:center;color:#5d6a7d;font-size:12px;margin-top:26px}
     <div class="stat"><div class="k">直播分组</div><div class="v">$lives</div><div class="u">组</div></div>
     <div class="stat"><div class="k">解析通道</div><div class="v">$parses</div><div class="u">条</div></div>
     <div class="stat"><div class="k">上游源</div><div class="v">$ok_n<span class="u">/$total_src</span></div><div class="u">成功</div></div>
-    <div class="stat"><div class="k">今日可连</div><div class="v">$probe_alive<span class="u">/$probe_checked</span></div><div class="u">http 站点</div></div>
+    <div class="stat"><div class="k">今日可用</div><div class="v">$probe_alive<span class="u">/$probe_checked</span></div><div class="u">内容校验通过</div></div>
   </section>
 
   <section class="card">
@@ -792,7 +830,7 @@ document.querySelectorAll('button[data-copy]').forEach(function(b){
         mirror_sites=next((m["sites"] for m in (mirrors or []) if m["ok"]), 0),
         src_rows="".join(src_rows) or '<li><div class="src-meta">（没有配置上游源）</div></li>',
         tier_rows="".join(tier_rows) or '<p class="hint">（本次没有生成分档产物）</p>',
-        probe_alive=(probe or {}).get("alive", 0),
+        probe_alive=(probe or {}).get("usable", 0),
         probe_checked=(probe or {}).get("checked", 0),
         mirror_html=mirror_html,
         note=note,
@@ -846,9 +884,12 @@ def main():
     if http_sites and not no_check:
         log("站点体检：%d 个 http 站点…" % len(http_sites))
         probe, pstats = probe_sites(http_sites)
-        log("  可连 %d / 失效 %d / 连不上 %d / 超时 %d（%.0fs）" % (
-            pstats.get("alive", 0), pstats.get("dead", 0), pstats.get("unreachable", 0),
-            pstats.get("timeout", 0), pstats.get("elapsed_s", 0)))
+        log("  可连 %d / 可用 %d / 失效 %d / 连不上 %d / 超时 %d（%.0fs）" % (
+            pstats.get("alive", 0), pstats.get("usable", 0), pstats.get("dead", 0),
+            pstats.get("unreachable", 0), pstats.get("timeout", 0), pstats.get("elapsed_s", 0)))
+        log("  内容特征：CMS %d / JS %d / 无列表 %d / HTML %d / 其他 %d" % (
+            pstats.get("kind_cms", 0), pstats.get("kind_js", 0), pstats.get("kind_json_nolist", 0),
+            pstats.get("kind_html", 0), pstats.get("kind_other", 0) + pstats.get("kind_empty", 0)))
 
     # 用体检结果剔除补源死链（超时保留，宁留勿杀）
     dropped = []
@@ -882,12 +923,26 @@ def main():
     }
 
     # ---------- 三档产物 ----------
-    def _state(s):
-        return probe.get(s.get("key") or s.get("name") or str(s.get("api")), {}).get("state")
+    def _info(s):
+        return probe.get(s.get("key") or s.get("name") or str(s.get("api")), {})
 
-    quality = [s for s in http_sites if _state(s) == "alive"]
-    quality.sort(key=lambda s: probe.get(s.get("key") or s.get("name") or str(s.get("api")), {}).get("ms", 99999))
+    quality = [s for s in http_sites if _info(s).get("usable")]
+    quality.sort(key=lambda s: _info(s).get("ms", 99999))
     lite = list(http_sites)
+
+    # 体检被跳过、或本次一个可用站点都没有时，不动 config-quality.json，沿用上一份
+    keep_prev_quality = not probe or not quality
+    prev_quality = None
+    if keep_prev_quality:
+        try:
+            with open(OUT_QUALITY, encoding="utf-8") as f:
+                prev_quality = {"sites": len((json.load(f).get("sites") or [])),
+                                "bytes": os.path.getsize(OUT_QUALITY)}
+            log("精播档沿用上一份（%d 站点）：本次%s" % (
+                prev_quality["sites"], "跳过体检" if not probe else "没有任何可用站点"))
+        except Exception:
+            prev_quality = None
+            log("精播档本次不生成（体检跳过且没有历史文件）")
 
     full_txt = json.dumps(merged, ensure_ascii=False, indent=1)
     lite_doc = build_variant(merged, lite)
@@ -902,7 +957,10 @@ def main():
             len(merged["sites"]), len(lite), len(quality)))
         return 0
 
-    for path, txt in ((OUT, full_txt), (OUT_LITE, lite_txt), (OUT_QUALITY, quality_txt)):
+    files = [(OUT, full_txt), (OUT_LITE, lite_txt)]
+    if not keep_prev_quality:
+        files.append((OUT_QUALITY, quality_txt))
+    for path, txt in files:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(txt)
@@ -910,11 +968,17 @@ def main():
 
     size = len(full_txt.encode("utf-8"))
     log("完成: 全量 %d 站点 / 轻量 %d / 精品 %d -> %s (%d 字节)" % (
-        len(merged["sites"]), len(lite), len(quality), OUT, size))
+        len(merged["sites"]), len(lite),
+        prev_quality["sites"] if keep_prev_quality and prev_quality else len(quality), OUT, size))
 
+    if keep_prev_quality and prev_quality:
+        q_sites, q_bytes, q_kept = prev_quality["sites"], prev_quality["bytes"], True
+    else:
+        q_sites, q_bytes, q_kept = len(quality), len(quality_txt.encode()), False
     tiers = {
         "quality": {"file": "config-quality.json", "label": "精播版（推荐）",
-                    "sites": len(quality), "bytes": len(quality_txt.encode()), "needs_spider": False},
+                    "sites": q_sites, "bytes": q_bytes, "needs_spider": False,
+                    "kept_previous": q_kept},
         "lite": {"file": "config-lite.json", "label": "轻量版",
                  "sites": len(lite), "bytes": len(lite_txt.encode()), "needs_spider": False},
         "full": {"file": "config.json", "label": "全量版",

@@ -6,9 +6,9 @@
 
 | 档位 | 地址 | 本站点 | 特点 |
 |---|---|---|---|
-| **精播版**（推荐） | `http://192.168.31.2/tvbox/config-quality.json` | 29 | 只保留**今天实测能连**的站点，不加载 jar，进得去、点得开 |
-| **轻量版** | `http://192.168.31.2/tvbox/config-lite.json` | 80 | 全部是不依赖 jar 的独立接口，启动最快 |
-| **全量版** | `http://192.168.31.2/tvbox/config.json` | 575 | 站点最多，含 439 个需要 jar 的站点，老盒子可能慢 |
+| **精播版**（推荐） | `http://192.168.31.2/tvbox/config-quality.json` | 25 | 只保留**今天实测能连**的站点，不加载 jar，进得去、点得开 |
+| **轻量版** | `http://192.168.31.2/tvbox/config-lite.json` | 81 | 全部是不依赖 jar 的独立接口，启动最快 |
+| **全量版** | `http://192.168.31.2/tvbox/config.json` | 576 | 站点最多，含 439 个需要 jar 的站点，老盒子可能慢 |
 | 镜像（直播强） | `http://192.168.31.2/tvbox/inliang.json` | 126 | Inliang 原版，10 个直播分组带测速排序 |
 | 状态页 | `http://192.168.31.2/tvbox/status.html` | — | 中文，5 分钟自刷新 |
 | 健康报告 | `http://192.168.31.2/tvbox/health.json` | — | 机器可读：三档站点数、体检结果、源状态 |
@@ -38,7 +38,10 @@
   ├─ 拉 sources.txt（主源，合并）+ 补源（!http-only 前缀，只取 http 站点）
   ├─ 黑名单过滤（blocklist.txt）
   ├─ 体检：所有 http 站点并发探测（10 线程，约 26s）
-  │     可连 / 失效 / 连不上 / 超时 → 写 health.json
+  │     第一层 状态码：可连 / 失效 / 连不上 / 超时
+  │     第二层 内容：读 4KB 响应，分 cms / js / html / empty…
+  │     只有 cms + js 算「可用」→ 才进精播档
+  │     结果写入 health.json（含各分类计数）
   ├─ 用体检结果剔除补源死链（超时保留，宁留勿杀）
   ├─ 生成三档：全量 / 轻量（http-only）/ 精品（2xx·3xx 且按响应速度排序）
   ├─ 镜像 mirrors.txt（含 spider jar 本地化）
@@ -74,7 +77,7 @@ ad.example.com       ← api 里包含这个片段就剔
 ```sh
 cd /mnt/data_sda1/services/tvbox
 python3 sync.py              # 完整同步（含体检，约 30s）
-python3 sync.py --no-check   # 跳过体检，5s 出结果
+python3 sync.py --no-check   # 跳过体检（不剔死链、不动精播档，仅应急）
 python3 sync.py --dry-run    # 只跑不写
 tail -30 sync.log
 ```

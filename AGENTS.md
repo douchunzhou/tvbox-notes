@@ -34,6 +34,7 @@
 | 2026-11-16 | 记忆整理：新增 `oect-index`/`oect-services`/`oect-ha` 三条项目记忆并互相交叉引用；`docs/README.md` 重写为「文档 + 记忆」双索引 | DSH |
 | 2026-11-21 | §16 tvbox-hub 升级：新增 `mirrors.txt` 镜像机制 + `/tvbox/inliang.json`（Inliang 126 站点/10 直播分组）；sync.py 增加 spider 本地化（jar 下到本机并改写为内网地址）；状态页加镜像区块；新增 `!http-only` 补源（合并 38 站点）与每日验活 | DSH |
 | 2026-11-21 | 新增 §18：工作区纳入 Git 管理并推送到 GitHub（`douchunzhou/tvbox-notes`，公开）；脱敏 aria2/Clash 密钥与磁盘 UUID，`.gitignore` 排除凭据快照、原始采集、户型图与大文件 | DSH |
+| 2026-12-13 | §16 体检升级为两层（状态码 + 内容校验）：只有 CMS-JSON / JS 才算「可用」，200 但返回 HTML 的假阳性不进精播档；修复 `--no-check` 会把精播档清空的 bug（改为沿用上一份） | DSH |
 | 2026-12-13 | §16 tvbox-hub 三档化：新增 `config-quality.json`（精播，体检 alive 22 站）/ `config-lite.json`（轻量 71 站）/ `blocklist.txt` 黑名单 / `health.json` 机器可读报告；全站体检（94 站 26s）复用于补源剔除与分档 | DSH |
 
 ---
@@ -713,9 +714,10 @@ docker logs --tail 30 nanobot-gateway
 
 | 项 | 值 |
 |---|---|
-| **三档地址**（2026-12-13 新增） | **精播版** `/tvbox/config-quality.json`（**29 站点**，今天实测能连，不加载 jar）｜**轻量版** `/tvbox/config-lite.json`（**80**，全部 http 独立站点）｜**全量版** `/tvbox/config.json`（**575**，含 csp 站点，需 jar） |
+| **三档地址**（2026-12-13 新增） | **精播版** `/tvbox/config-quality.json`（**25 站点**，内容校验通过，不加载 jar）｜**轻量版** `/tvbox/config-lite.json`（**81**，全部 http 独立站点）｜**全量版** `/tvbox/config.json`（**576**，含 csp 站点，需 jar） |
 | 源数量（2026-12-13 扩源） | 1 主源 + **7 个补源**（含 Inliang / longge83 极速版 / hebijunge / jiusanzhou / TVboxorg / fswws 直播 / gao 0821），全部走 `!http-only` |
-| 当前总量 | sites 575 / **lives 101** / parses 114（补源把直播分组从 30 拉到 101，偏多，可裁） |
+| 当前总量 | sites 576 / **lives 101** / parses 114（补源把直播分组从 30 拉到 101，偏多，可裁） |
+| 体检实测（2026-12-13） | 117 个 http 站点 → 可连 29 / **可用 25**（CMS 18 + JS 7）/ HTML 假阳性 2 / 其他 2 / 失效 3 / 连不上 70 / 超时 15 |
 | 对外地址（镜像，直播强） | `http://192.168.31.2/tvbox/inliang.json`（**2026-11-21 新增**） |
 | 健康报告 | `/tvbox/health.json`：三档站点数/字节、体检统计（alive/dead/timeout/unreachable）、源状态、黑名单命中、镜像信息 |
 | 状态页 | `http://192.168.31.2/tvbox/status.html`（**2026-11-21 改版**：霓虹深色仪表盘 + 大数字卡片 + 「电视里填哪个地址」置顶 + 小白 3 步教程折叠区；5 分钟自刷新；每次 sync 重新生成） |
@@ -723,9 +725,10 @@ docker logs --tail 30 nanobot-gateway
 | 上游列表 | `sources.txt`（一行一个 URL，支持 `#` 注释）；当前主源 = `Lightconer/tvbox-ysc-config` 的 `output/单仓聚合.json`（GitHub Actions 每日更新的聚合仓，内部已合 10 家常见单仓） |
 | 当前产出 | 主：**592 站点 / 30 直播 / 85 解析**（2026-11-21：主源 554 + Inliang 补源 38）；spider 仍指向 `ss1.eisite.cn` 的 jar（伪装 .png），实测 200 |
 | 补源机制 | `sources.txt` 里给源加前缀 **`!http-only`**：只取该源 `api` 以 http 开头的独立站点，`csp_`/`./lib` 等依赖 spider 的自动跳过——**spider 全局唯一，整份合并会废掉一半站点** |
-| 全站体检 | 每天对**所有 http 站点**并发探测（10 线程，约 26s）：2xx/3xx=可连、404/410=失效、拒绝连接=连不上、超时=保留。结果同时用于「剔除补源死链」和「生成精播版」。`--no-check` 可跳过 |
+| 全站体检 | 每天对**所有 http 站点**并发探测（10 线程，约 26s）。**两层判据**：①状态码 2xx/3xx=可连、404/410=失效、拒绝连接=连不上、超时=保留；②**内容校验**（读响应头 4KB）分 cms / js / json_nolist / html / empty / other，只有 **cms + js 算「可用」**（200 但返回 HTML 错误页=假阳性，不进精播档） |
+| `--no-check` 语义 | 跳过体检：**不剔除补源死链**（全量会变大）、**不写精播档**（沿用上一份，避免被清空） |
 | 黑名单 | `blocklist.txt`：一行一个站点名/key/域名片段，命中即剔除；命中记录写入 `health.json.blocked` |
-| 分档逻辑 | 精播 = 体检 alive 且按响应耗时排序；轻量 = 全部 http 站点；两档都**自动删除 spider 字段**（客户端不加载 jar，启动更快） |
+| 分档逻辑 | 精播 = 体检 **usable（cms/js）** 且按响应耗时排序；轻量 = 全部 http 站点；两档都**自动删除 spider 字段**（客户端不加载 jar，启动更快） |
 | 镜像来源 | `mirrors.txt`（`<文件名> <URL>`）：当前 = [Inliang/tvbox](https://github.com/Inliang/tvbox) 的 `zijian.json`，**126 站点 / 10 直播分组**，直播源每 6h 自测速 |
 | spider 本地化 | 镜像时把网址里相对路径的 spider jar **下载到本机**并改写成内网绝对地址（`http://192.168.31.2/tvbox/<name>.png;md5;...`），断外网也能起站点 |
 | 同步脚本 | `python3 sync.py`（`--dry-run` 只测不写） |
