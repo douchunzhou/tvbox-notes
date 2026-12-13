@@ -34,6 +34,7 @@
 | 2026-11-16 | 记忆整理：新增 `oect-index`/`oect-services`/`oect-ha` 三条项目记忆并互相交叉引用；`docs/README.md` 重写为「文档 + 记忆」双索引 | DSH |
 | 2026-11-21 | §16 tvbox-hub 升级：新增 `mirrors.txt` 镜像机制 + `/tvbox/inliang.json`（Inliang 126 站点/10 直播分组）；sync.py 增加 spider 本地化（jar 下到本机并改写为内网地址）；状态页加镜像区块；新增 `!http-only` 补源（合并 38 站点）与每日验活 | DSH |
 | 2026-11-21 | 新增 §18：工作区纳入 Git 管理并推送到 GitHub（`douchunzhou/tvbox-notes`，公开）；脱敏 aria2/Clash 密钥与磁盘 UUID，`.gitignore` 排除凭据快照、原始采集、户型图与大文件 | DSH |
+| 2026-12-13 | §16 tvbox-hub 三档化：新增 `config-quality.json`（精播，体检 alive 22 站）/ `config-lite.json`（轻量 71 站）/ `blocklist.txt` 黑名单 / `health.json` 机器可读报告；全站体检（94 站 26s）复用于补源剔除与分档 | DSH |
 
 ---
 
@@ -644,6 +645,9 @@ docker logs --tail 30 nanobot-gateway
 
 - `eth0` 静态 192.168.31.2，默认网关 192.168.31.1；**本机不派 DHCP**（dhcpv4 disabled、odhcpd maindhcp=0）
 - **DNS 链路**：局域网 → dnsmasq:53（`noresolv '1'`，唯一上游）→ **127.0.0.1#7853**（sing-box dns-in）→ 代理；改 DNS 等于改 OpenBox
+- ⚠️ **`miwifi.com` 打开不了路由器管理页（2026-12-13 记录）**：小米路由器的管理域名靠**自身 DNS 劫持**（谁拿它当 DNS，它就把 `miwifi.com` 解析成 192.168.31.1）。
+  DNS 改走 oect 后该劫持失效 → `miwifi.com` 解析到公网 IP（111.13.141.229 等）并被代理接管。
+  三种解法：① 直接访问 `http://192.168.31.1`（最省事，实测 200）；② oect 上加 `uci add_list dhcp.@dnsmasq[0].address='/miwifi.com/192.168.31.1'`（全屋生效）；③ 单机改 hosts（**2026-12-13 已在本机 Windows 采用**：`192.168.31.1 miwifi.com` + `www.miwifi.com`，原文件备份为 `hosts.bak.20261213-182637`）。
 - TUN：`openbox-tun` 172.19.0.1/30；`ip rule` 6 条 fwmark 规则（0x2024/0x2023）
 - nft 表三张：`inet fw4` / `inet openbox` / `inet sing-box`（合计 2623 行）
 - 开放端口（重点）：22 dropbear、**80 nginx（→8080）**、443 uhttpd、139/445 samba、6800 aria2、**7681 ttyd**、**2026 OpenBox 面板**、7854 面板 API、**7891 代理**、7853 dns-in、9095 clash-api、**7080 共享入站**、111/2049 NFS、8765/18790/8900 docker、3200 FastNet
@@ -709,14 +713,17 @@ docker logs --tail 30 nanobot-gateway
 
 | 项 | 值 |
 |---|---|
-| 对外地址（主，合并） | `http://192.168.31.2/tvbox/config.json` |
+| **三档地址**（2026-12-13 新增） | **精播版** `/tvbox/config-quality.json`（≈22 站点，今天实测能连，不加载 jar）｜**轻量版** `/tvbox/config-lite.json`（≈71，全部 http 独立站点）｜**全量版** `/tvbox/config.json`（≈566，含 439 个 csp 站点，需 jar） |
 | 对外地址（镜像，直播强） | `http://192.168.31.2/tvbox/inliang.json`（**2026-11-21 新增**） |
+| 健康报告 | `/tvbox/health.json`：三档站点数/字节、体检统计（alive/dead/timeout/unreachable）、源状态、黑名单命中、镜像信息 |
 | 状态页 | `http://192.168.31.2/tvbox/status.html`（**2026-11-21 改版**：霓虹深色仪表盘 + 大数字卡片 + 「电视里填哪个地址」置顶 + 小白 3 步教程折叠区；5 分钟自刷新；每次 sync 重新生成） |
 | 实际目录 | `/mnt/data_sda1/services/tvbox/`（`/www/tvbox` 是软链，uhttpd 跟随软链正常） |
 | 上游列表 | `sources.txt`（一行一个 URL，支持 `#` 注释）；当前主源 = `Lightconer/tvbox-ysc-config` 的 `output/单仓聚合.json`（GitHub Actions 每日更新的聚合仓，内部已合 10 家常见单仓） |
 | 当前产出 | 主：**592 站点 / 30 直播 / 85 解析**（2026-11-21：主源 554 + Inliang 补源 38）；spider 仍指向 `ss1.eisite.cn` 的 jar（伪装 .png），实测 200 |
 | 补源机制 | `sources.txt` 里给源加前缀 **`!http-only`**：只取该源 `api` 以 http 开头的独立站点，`csp_`/`./lib` 等依赖 spider 的自动跳过——**spider 全局唯一，整份合并会废掉一半站点** |
-| 补源体检 | 新增站点每天探测一次（8 线程，约 10s）：DNS 失败/拒绝连接/404·410 剔除；403、5xx、超时保留。`--no-check` 可跳过 |
+| 全站体检 | 每天对**所有 http 站点**并发探测（10 线程，约 26s）：2xx/3xx=可连、404/410=失效、拒绝连接=连不上、超时=保留。结果同时用于「剔除补源死链」和「生成精播版」。`--no-check` 可跳过 |
+| 黑名单 | `blocklist.txt`：一行一个站点名/key/域名片段，命中即剔除；命中记录写入 `health.json.blocked` |
+| 分档逻辑 | 精播 = 体检 alive 且按响应耗时排序；轻量 = 全部 http 站点；两档都**自动删除 spider 字段**（客户端不加载 jar，启动更快） |
 | 镜像来源 | `mirrors.txt`（`<文件名> <URL>`）：当前 = [Inliang/tvbox](https://github.com/Inliang/tvbox) 的 `zijian.json`，**126 站点 / 10 直播分组**，直播源每 6h 自测速 |
 | spider 本地化 | 镜像时把网址里相对路径的 spider jar **下载到本机**并改写成内网绝对地址（`http://192.168.31.2/tvbox/<name>.png;md5;...`），断外网也能起站点 |
 | 同步脚本 | `python3 sync.py`（`--dry-run` 只测不写） |

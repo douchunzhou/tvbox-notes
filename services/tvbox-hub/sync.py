@@ -23,12 +23,17 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = os.path.join(BASE, "sources.txt")
 MIRRORS = os.path.join(BASE, "mirrors.txt")
 OUT = os.path.join(BASE, "config.json")
+OUT_LITE = os.path.join(BASE, "config-lite.json")
+OUT_QUALITY = os.path.join(BASE, "config-quality.json")
+HEALTH = os.path.join(BASE, "health.json")
+BLOCKLIST = os.path.join(BASE, "blocklist.txt")
 STATUS = os.path.join(BASE, "status.html")
 LOG = os.path.join(BASE, "sync.log")
 TIMEOUT = 20
 UA = "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 TVBox/1.0"
 PUBLIC_URL = "http://192.168.31.2/tvbox/config.json"
 PUBLIC_BASE = "http://192.168.31.2/tvbox/"
+BLOCKED_HITS = []
 
 
 def log(msg):
@@ -99,6 +104,37 @@ def read_mirrors():
     return out
 
 
+def read_blocklist():
+    """blocklist.txt：一行一个「站点名 / key / 域名」，# 开头注释。
+
+    命中任意一条即从合并结果里剔除（站点级），用于人工下掉广告站、长期失效站。
+    """
+    if not os.path.exists(BLOCKLIST):
+        return []
+    out = []
+    with open(BLOCKLIST, encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            out.append(s.lower())
+    return out
+
+
+def is_blocked(site, blocked):
+    if not blocked:
+        return False
+    name = str(site.get("name") or "").lower()
+    key = str(site.get("key") or "").lower()
+    api = str(site.get("api") or "").lower()
+    for b in blocked:
+        if b == name or b == key:
+            return True
+        if b in api and ("." in b or "/" in b):   # 域名/路径片段
+            return True
+    return False
+
+
 def localize_spider(cfg, url, dry=False):
     """把相对路径的 spider 抓成本地文件，并把引用改成内网绝对地址
 
@@ -167,7 +203,7 @@ def is_http_site(site):
     return str(site.get("api") or "").startswith(("http://", "https://"))
 
 
-def merge(cfgs):
+def merge(cfgs, blocked=None):
     """合并多份配置。
 
     cfgs: [(名字, cfg)] 或 [(名字, cfg, http_only)]
@@ -206,6 +242,9 @@ def merge(cfgs):
                 except Exception:
                     continue
                 if key == "sites":
+                    if blocked and is_blocked(it, blocked):
+                        BLOCKED_HITS.append(str(it.get("name") or it.get("key") or "?"))
+                        continue
                     if http_only:
                         if not is_http_site(it):
                             skipped_spider += 1
@@ -295,7 +334,82 @@ def human_size(n):
     return "%.1f GB" % n
 
 
-def write_status(merged, records, out_bytes, mirrors=None):
+def probe_sites(sites, timeout=6, workers=10):
+    """并发探测 http 站点，返回 ({标识: {code,ms,state}}, 统计)
+
+    state: alive(2xx/3xx) / dead(404,410) / unreachable(拒绝连接、DNS失败)
+           / timeout(超时) / error(其他)
+    补源剔除只看 dead + unreachable；精品档只收 alive。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    results = {}
+
+    def one(s):
+        api = str(s.get("api") or "")
+        ident = s.get("key") or s.get("name") or api
+        t0 = time.time()
+        code = None
+        try:
+            req = urllib.request.Request(api, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                code = getattr(r, "status", 200)
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except Exception as e:
+            msg = str(e).lower()
+            code = -1 if "timed out" in msg or "timeout" in msg else 0
+        ms = int((time.time() - t0) * 1000)
+        if code and 200 <= code < 400:
+            state = "alive"
+        elif code in (404, 410):
+            state = "dead"
+        elif code == -1:
+            state = "timeout"
+        elif code == 0:
+            state = "unreachable"
+        else:
+            state = "error"
+        return ident, {"code": code, "ms": ms, "state": state}
+
+    t0 = time.time()
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for ident, info in ex.map(one, sites):
+                results[ident] = info
+    except Exception:
+        for s in sites:
+            ident, info = one(s)
+            results[ident] = info
+
+    stats = {"checked": len(sites), "elapsed_s": round(time.time() - t0, 1)}
+    for v in results.values():
+        stats[v["state"]] = stats.get(v["state"], 0) + 1
+    return results, stats
+
+
+def build_variant(merged, sites):
+    """按给定站点子集造一份配置；不含 csp 站点时剔除 spider（客户端就不加载 jar）"""
+    v = dict(merged)
+    v["sites"] = sites
+    need_spider = any(str(s.get("api") or "").startswith("csp_") for s in sites)
+    if not need_spider:
+        v.pop("spider", None)
+    dsh = dict(merged.get("dsh") or {})
+    dsh["variant_sites"] = len(sites)
+    dsh["needs_spider"] = need_spider
+    v["dsh"] = dsh
+    return v
+
+
+def write_health(payload):
+    tmp = HEALTH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False, indent=1))
+    os.replace(tmp, HEALTH)
+
+
+def write_status(merged, records, out_bytes, mirrors=None, tiers=None, probe=None, blocked=None):
     """生成中文状态页 status.html（霓虹深色 / 给非技术用户看）"""
     from string import Template
 
@@ -369,6 +483,25 @@ def write_status(merged, records, out_bytes, mirrors=None):
         if dropped:
             note += '，剔除失效 <b>%d</b> 个' % len(dropped)
         note += '。</p>'
+
+    tier_rows = []
+    _order = (("quality", "精播版", "今天实测能连，站点少但都能用"),
+              ("lite", "轻量版", "不加载 jar，启动最快"),
+              ("full", "全量版", "站点最多，含需要 jar 的站点"))
+    for idx, (k, label, why) in enumerate(_order):
+        t = (tiers or {}).get(k) or {}
+        if not t:
+            continue
+        tier_rows.append(
+            '<div class="tier">'
+            '<div class="tier-head"><span class="tbadge%s">%s</span>'
+            '<span class="tier-meta">%d 个站点 · %.0f KB</span></div>'
+            '<div class="tier-url"><code id="u%d">%s</code>'
+            '<button data-copy="u%d">复制</button></div>'
+            '<div class="tier-why">%s</div></div>'
+            % (" pri" if idx == 0 else "", label, t.get("sites", 0), t.get("bytes", 0) / 1024.0,
+               idx + 1, PUBLIC_BASE + t["file"], idx + 1, why)
+        )
 
     tpl = Template(r'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -482,6 +615,23 @@ button:active{transform:translateY(1px)}
 .link{color:var(--cyan);font-size:12px;text-decoration:none;opacity:.9}
 .link:hover{opacity:1;text-decoration:underline}
 
+/* ---------- 三档地址 ---------- */
+.tier{padding:12px 0;border-bottom:1px dashed rgba(148,163,184,.14)}
+.tier:first-child{padding-top:0}
+.tier:last-of-type{border-bottom:0}
+.tier-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.tbadge{
+  font-size:11px;font-weight:700;letter-spacing:.4px;padding:3px 10px;border-radius:999px;
+  color:#04121a;background:linear-gradient(135deg,#7dd3fc,#a5b4fc);
+}
+.tbadge.pri{
+  background:linear-gradient(135deg,var(--cyan),#a78bfa);color:#04121a;
+  box-shadow:0 0 16px rgba(34,211,238,.35);
+}
+.tier-meta{color:var(--dim);font-size:12px}
+.tier-url{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.tier-why{color:var(--dim);font-size:12px;margin-top:6px}
+
 /* ---------- 折叠区 ---------- */
 details.card{padding:0}
 summary{
@@ -561,24 +711,13 @@ footer{text-align:center;color:#5d6a7d;font-size:12px;margin-top:26px}
     <div class="stat"><div class="k">直播分组</div><div class="v">$lives</div><div class="u">组</div></div>
     <div class="stat"><div class="k">解析通道</div><div class="v">$parses</div><div class="u">条</div></div>
     <div class="stat"><div class="k">上游源</div><div class="v">$ok_n<span class="u">/$total_src</span></div><div class="u">成功</div></div>
+    <div class="stat"><div class="k">今日可连</div><div class="v">$probe_alive<span class="u">/$probe_checked</span></div><div class="u">http 站点</div></div>
   </section>
 
   <section class="card">
     <h2><span class="num">1</span>电视里填这个地址</h2>
-    <div class="addr-row">
-      <span class="badge">主用</span>
-      <code id="u1">$public</code>
-      <button data-copy="u1">复制</button>
-      <a class="link" href="config.json" target="_blank" rel="noopener">看原始数据</a>
-    </div>
-    <p class="hint">站点最多（$sites 个），日常用它就行。</p>
-
-    <div class="addr-row">
-      <span class="badge alt">备选</span>
-      <code id="u2">$public_mirror</code>
-      <button data-copy="u2">复制</button>
-    </div>
-    <p class="hint">想看原版电视直播分组时用这个（$mirror_sites 个站点，直播源带测速排序）。</p>
+    $tier_rows
+    <p class="hint">三档区别：<b>精播版</b>只保留今天实测能连通的站点，站点少但基本都能进；<b>轻量版</b>全部是不依赖 jar 的独立接口，启动最快；<b>全量版</b>站点最多，但含需要加载 jar 的站点，老盒子可能慢。</p>
   </section>
 
   <details class="card">
@@ -643,6 +782,9 @@ document.querySelectorAll('button[data-copy]').forEach(function(b){
         public_mirror=PUBLIC_BASE + "inliang.json",
         mirror_sites=next((m["sites"] for m in (mirrors or []) if m["ok"]), 0),
         src_rows="".join(src_rows) or '<li><div class="src-meta">（没有配置上游源）</div></li>',
+        tier_rows="".join(tier_rows) or '<p class="hint">（本次没有生成分档产物）</p>',
+        probe_alive=(probe or {}).get("alive", 0),
+        probe_checked=(probe or {}).get("checked", 0),
         mirror_html=mirror_html,
         note=note,
         tail="\n".join(tail) or "（暂无日志）",
@@ -664,6 +806,10 @@ def main():
         log("sources.txt 里没有有效地址，退出")
         return 2
 
+    blocked = read_blocklist()
+    if blocked:
+        log("黑名单已加载：%d 条" % len(blocked))
+
     log("开始同步，共 %d 个源" % len(srcs))
     ok, records = [], []
     for s in srcs:
@@ -683,19 +829,37 @@ def main():
         log("全部源失败，保留旧 config.json 不动")
         return 1
 
-    merged, extra_start = merge(ok)
+    merged, extra_start = merge(ok, blocked)
 
+    # ---------- 体检（一次，多处复用）----------
+    http_sites = [s for s in merged["sites"] if is_http_site(s)]
+    probe, pstats = ({}, {"checked": 0, "elapsed_s": 0})
+    if http_sites and not no_check:
+        log("站点体检：%d 个 http 站点…" % len(http_sites))
+        probe, pstats = probe_sites(http_sites)
+        log("  可连 %d / 失效 %d / 连不上 %d / 超时 %d（%.0fs）" % (
+            pstats.get("alive", 0), pstats.get("dead", 0), pstats.get("unreachable", 0),
+            pstats.get("timeout", 0), pstats.get("elapsed_s", 0)))
+
+    # 用体检结果剔除补源死链（超时保留，宁留勿杀）
     dropped = []
-    if extra_start is not None and not no_check:
+    if extra_start is not None:
         head = merged["sites"][:extra_start]
         tail = merged["sites"][extra_start:]
-        t0 = time.time()
-        kept, dropped = check_sites(tail)
+        kept = []
+        for s in tail:
+            ident = s.get("key") or s.get("name") or str(s.get("api"))
+            info = probe.get(ident)
+            if info and info["state"] in ("dead", "unreachable"):
+                dropped.append((s, info["state"]))
+                continue
+            kept.append(s)
         merged["sites"] = head + kept
-        log("补源体检：检查 %d 个，保留 %d，剔除 %d（%.0fs）" % (
-            len(tail), len(kept), len(dropped), time.time() - t0))
-        for s, why in dropped[:8]:
-            log("   剔除 %s -> %s" % (str(s.get("name"))[:24], why))
+        if dropped:
+            log("  补源剔除 %d 个：%s" % (
+                len(dropped), ", ".join(str(s.get("name"))[:14] for s, _ in dropped[:5])))
+        http_sites = [s for s in merged["sites"] if is_http_site(s)]
+
     merged["dsh"] = {
         "by": "oect tvbox-hub",
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -704,21 +868,64 @@ def main():
         "http_only_sources": [r["url"] for r in records if r.get("http_only") and r["ok"]],
         "http_only_added": (len(merged["sites"]) - extra_start) if extra_start is not None else 0,
         "dropped_dead": [str(s.get("name")) for s, _ in dropped],
+        "blocked": BLOCKED_HITS,
+        "probe": {k: pstats.get(k, 0) for k in ("checked", "alive", "dead", "timeout", "unreachable")},
     }
-    txt = json.dumps(merged, ensure_ascii=False, indent=1)
-    size = len(txt.encode("utf-8"))
+
+    # ---------- 三档产物 ----------
+    def _state(s):
+        return probe.get(s.get("key") or s.get("name") or str(s.get("api")), {}).get("state")
+
+    quality = [s for s in http_sites if _state(s) == "alive"]
+    quality.sort(key=lambda s: probe.get(s.get("key") or s.get("name") or str(s.get("api")), {}).get("ms", 99999))
+    lite = list(http_sites)
+
+    full_txt = json.dumps(merged, ensure_ascii=False, indent=1)
+    lite_doc = build_variant(merged, lite)
+    quality_doc = build_variant(merged, quality)
+    lite_txt = json.dumps(lite_doc, ensure_ascii=False, indent=1)
+    quality_txt = json.dumps(quality_doc, ensure_ascii=False, indent=1)
+
     mirrors = mirror_all(dry)
+
     if dry:
-        log("dry-run: 合并结果 %d 字节，不写文件" % size)
+        log("dry-run: 全量 %d 站点 / 轻量 %d / 精品 %d，不写文件" % (
+            len(merged["sites"]), len(lite), len(quality)))
         return 0
 
-    tmp = OUT + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(txt)
-    os.replace(tmp, OUT)
-    log("完成: sites=%d lives=%d -> %s (%d 字节)" % (
-        len(merged.get("sites") or []), len(merged.get("lives") or []), OUT, size))
-    write_status(merged, records, size, mirrors)
+    for path, txt in ((OUT, full_txt), (OUT_LITE, lite_txt), (OUT_QUALITY, quality_txt)):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(txt)
+        os.replace(tmp, path)
+
+    size = len(full_txt.encode("utf-8"))
+    log("完成: 全量 %d 站点 / 轻量 %d / 精品 %d -> %s (%d 字节)" % (
+        len(merged["sites"]), len(lite), len(quality), OUT, size))
+
+    tiers = {
+        "quality": {"file": "config-quality.json", "label": "精播版（推荐）",
+                    "sites": len(quality), "bytes": len(quality_txt.encode()), "needs_spider": False},
+        "lite": {"file": "config-lite.json", "label": "轻量版",
+                 "sites": len(lite), "bytes": len(lite_txt.encode()), "needs_spider": False},
+        "full": {"file": "config.json", "label": "全量版",
+                 "sites": len(merged["sites"]), "bytes": size, "needs_spider": bool(merged.get("spider"))},
+    }
+
+    write_health({
+        "generated": merged["dsh"]["at"],
+        "by": "oect tvbox-hub",
+        "tiers": tiers,
+        "probe": pstats,
+        "sources": records,
+        "sources_ok": sum(1 for r in records if r["ok"]),
+        "sources_failed": sum(1 for r in records if not r["ok"]),
+        "blocked": BLOCKED_HITS,
+        "mirrors": mirrors,
+    })
+    log("健康报告：%s" % HEALTH)
+
+    write_status(merged, records, size, mirrors, tiers=tiers, probe=pstats, blocked=BLOCKED_HITS)
     return 0
 
 

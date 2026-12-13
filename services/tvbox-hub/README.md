@@ -2,97 +2,70 @@
 
 把 TVBox 接口放 oect 上，电视里填**内网固定地址**，换源只改 oect，不用碰电视。
 
-## 三个地址
+## 地址（三档 + 镜像是分开的）
 
-| 用途 | 地址 | 内容 |
-|---|---|---|
-| **主配置**（站点多） | `http://192.168.31.2/tvbox/config.json` | **592 站点 / 30 直播 / 85 解析**（主源 + http 补源，含体检） |
-| **镜像配置**（直播强） | `http://192.168.31.2/tvbox/inliang.json` | 126 站点 / 10 直播分组（Inliang 原版，含其测速排序） |
-| **状态页** | `http://192.168.31.2/tvbox/status.html` | 中文，5 分钟自刷新，含镜像区块 |
+| 档位 | 地址 | 本站点 | 特点 |
+|---|---|---|---|
+| **精播版**（推荐） | `http://192.168.31.2/tvbox/config-quality.json` | 22 | 只保留**今天实测能连**的站点，不加载 jar，进得去、点得开 |
+| **轻量版** | `http://192.168.31.2/tvbox/config-lite.json` | 71 | 全部是不依赖 jar 的独立接口，启动最快 |
+| **全量版** | `http://192.168.31.2/tvbox/config.json` | 566 | 站点最多，含 439 个需要 jar 的站点，老盒子可能慢 |
+| 镜像（直播强） | `http://192.168.31.2/tvbox/inliang.json` | 126 | Inliang 原版，10 个直播分组带测速排序 |
+| 状态页 | `http://192.168.31.2/tvbox/status.html` | — | 中文，5 分钟自刷新 |
+| 健康报告 | `http://192.168.31.2/tvbox/health.json` | — | 机器可读：三档站点数、体检结果、源状态 |
 
-> 电视里填哪个都行：想要片源多用第一个，想要直播/换台舒服用第二个。
+> 家里人用就填**精播版**。站点少但都是活着的，比"592 个里一半打不开"体验好得多。
 
-## sources 与 mirrors 的区别
-
-| 文件 | 语义 | 适合什么 |
-|---|---|---|
-| `sources.txt` | **合并**：多源并集去重，spider 取第一个 | 多个"单仓"想合成一份 |
-| `mirrors.txt` | **镜像**：原样落到独立文件，不合并 | 整套自带 spider 的配置（避免 spider 打架） |
-
-`mirrors.txt` 格式：`<输出文件名> <URL>`，一行一个。
-
-现在配置的镜像：
+## 每天做什么
 
 ```
-inliang.json https://raw.githubusercontent.com/Inliang/tvbox/main/zijian.json
+04:10  cron 触发 sync.py
+  ├─ 拉 sources.txt（主源，合并）+ 补源（!http-only 前缀，只取 http 站点）
+  ├─ 黑名单过滤（blocklist.txt）
+  ├─ 体检：所有 http 站点并发探测（10 线程，约 26s）
+  │     可连 / 失效 / 连不上 / 超时 → 写 health.json
+  ├─ 用体检结果剔除补源死链（超时保留，宁留勿杀）
+  ├─ 生成三档：全量 / 轻量（http-only）/ 精品（2xx·3xx 且按响应速度排序）
+  ├─ 镜像 mirrors.txt（含 spider jar 本地化）
+  └─ 写 status.html + health.json
 ```
 
-### 补源：`!http-only` 前缀
-
-主配置（spider = eisite 的 jar）和 Inliang（spider = 另一个 jar）**不能整份合并**——spider 全局只能有一个，
-混进去的 `csp_` 站点会全废。所以 `sources.txt` 支持给一个源加前缀：
-
-```
-!http-only https://raw.githubusercontent.com/Inliang/tvbox/main/zijian.json
-```
-
-语义：**只取该源里 api 以 http 开头的独立站点**（自带接口、不依赖全局 spider），
-`csp_` / `./lib` 这类依赖 spider 的站点自动跳过（日志会写 `跳过spider源N`）。
-
-结果：Inliang 的 126 站点里 46 个被跳过，其余 80 个 http 站点按 key/名字/api 三重判重后**新增 38 个**，
-保持源文件原有顺序追加在主源之后——主配置顺序不变，spider 也不动。
-
-### 补源体检（自动剔除死源）
-
-新增的补源站点每天会做一次轻量探测（8 线程并发，约 10s）：
-
-- **剔除**：DNS 解析失败 / 连接被拒绝 / HTTP 404、410
-- **保留**：403、5xx、超时（不确定的一律留，宁留勿杀）
-
-跳过体检：`python3 sync.py --no-check`。
-
-> 来自 [Inliang/tvbox](https://github.com/Inliang/tvbox)：126 站点 + 10 个直播分组（直播源每 6 小时自动测速排序）。
-> 扩展版 `zijian-full.json`（509 站点）在 `mirrors.txt` 里注释着，需要时放开。
-
-### spider 会自动本地化
-
-很多配置的 spider 写的是相对路径（`./xxx.png`），镜像后路径就废了。
-`sync.py` 会**把 jar 下载到本机**并把 `spider` 改写成内网绝对地址：
-
-```
-spider = http://192.168.31.2/tvbox/9c8e4-b797010b-....png;md5;...
-```
-
-这样电视端不依赖 GitHub，断外网也能起站点。
-
-## 目录说明
+## 文件说明
 
 | 文件 | 作用 |
 |---|---|
-| `sources.txt` | 合并源列表（一行一个 URL，`#` 注释） |
-| `mirrors.txt` | 镜像源列表（`<文件名> <URL>`） |
-| `sync.py` | 拉取 → 合并/镜像 → 输出 config.json、镜像文件、status.html |
-| `config.json` | 合并后的主接口（自动生成，别手改） |
-| `inliang.json` | 镜像接口（自动生成） |
-| `*.png` | 镜像下载的 spider jar（自动生成） |
-| `status.html` | 中文状态页（自动生成） |
-| `sync.log` | 每次同步的日志 |
+| `sources.txt` | 合并源（一行一个 URL；`!http-only` 前缀=只取独立 http 站点） |
+| `mirrors.txt` | 镜像源（`<文件名> <URL>`，原样落地不合并） |
+| `blocklist.txt` | **黑名单**：站点名 / key / 域名片段，命中即剔除 |
+| `sync.py` | 全流程脚本（`--dry-run` 只测不写，`--no-check` 跳过体检） |
+| `config.json` / `config-lite.json` / `config-quality.json` | 三档产物（自动生成） |
+| `health.json` | 机器可读健康报告（供其他工具/页面消费） |
+| `status.html` | 中文状态页（霓虹深色仪表盘，含 3 步教程） |
+| `*.png` | 镜像下载的 spider jar |
+
+## 黑名单怎么用
+
+```
+# blocklist.txt
+某某采集站          ← 站点名完全匹配
+abcdef1234567890     ← key 完全匹配
+ad.example.com       ← api 里包含这个片段就剔
+```
+
+改完跑一次 `python3 sync.py` 生效；命中记录在 `health.json → blocked`。
 
 ## 日常操作
 
 ```sh
 cd /mnt/data_sda1/services/tvbox
-
-python3 sync.py            # 手动同步（合并 + 镜像 + 状态页）
-python3 sync.py --dry-run  # 只拉不写
+python3 sync.py              # 完整同步（含体检，约 30s）
+python3 sync.py --no-check   # 跳过体检，5s 出结果
+python3 sync.py --dry-run    # 只跑不写
 tail -30 sync.log
 ```
 
-定时任务：每天 **04:10** 自动同步（`/etc/crontabs/root`）。
-
 ## 排错
 
-- 电视打不开接口 → 浏览器开 `status.html` 看源状态
-- 全失败 → 保留上一份文件，电视照样能看；查 `sync.log` 的 FAIL 行
-- 站点能进但播放失败 → 多半是 spider 没加载：确认 `status.html` 里 spider 是**内网地址**且能打开
-- 想换源 → 改 `sources.txt` 或 `mirrors.txt`，再跑一次 `python3 sync.py`
+- 电视打不开 → 浏览器开 `status.html`，看顶部状态灯与「今日可连」
+- 站点能进但播放失败 → 该站本身挂了（尤其全量档里的 csp 站点），换精播档试
+- spider 404 → 确认状态页/health.json 里 spider 是**内网地址**且能打开
+- 某站天天失效 → 加进 `blocklist.txt`

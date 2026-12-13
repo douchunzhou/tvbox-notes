@@ -12,6 +12,10 @@ docs/oect/*/raw/
 # 自家户型图（私人平面布局）
 services/homeassistant/floorplan/
 
+# 服务真实密钥（env.example 是模板，可入库）
+.env
+services/**/.env
+
 # ===== 临时文件 =====
 .tmp/
 *.bak.*
