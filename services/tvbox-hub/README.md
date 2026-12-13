@@ -6,14 +6,30 @@
 
 | 档位 | 地址 | 本站点 | 特点 |
 |---|---|---|---|
-| **精播版**（推荐） | `http://192.168.31.2/tvbox/config-quality.json` | 22 | 只保留**今天实测能连**的站点，不加载 jar，进得去、点得开 |
-| **轻量版** | `http://192.168.31.2/tvbox/config-lite.json` | 71 | 全部是不依赖 jar 的独立接口，启动最快 |
-| **全量版** | `http://192.168.31.2/tvbox/config.json` | 566 | 站点最多，含 439 个需要 jar 的站点，老盒子可能慢 |
+| **精播版**（推荐） | `http://192.168.31.2/tvbox/config-quality.json` | 29 | 只保留**今天实测能连**的站点，不加载 jar，进得去、点得开 |
+| **轻量版** | `http://192.168.31.2/tvbox/config-lite.json` | 80 | 全部是不依赖 jar 的独立接口，启动最快 |
+| **全量版** | `http://192.168.31.2/tvbox/config.json` | 575 | 站点最多，含 439 个需要 jar 的站点，老盒子可能慢 |
 | 镜像（直播强） | `http://192.168.31.2/tvbox/inliang.json` | 126 | Inliang 原版，10 个直播分组带测速排序 |
 | 状态页 | `http://192.168.31.2/tvbox/status.html` | — | 中文，5 分钟自刷新 |
 | 健康报告 | `http://192.168.31.2/tvbox/health.json` | — | 机器可读：三档站点数、体检结果、源状态 |
 
 > 家里人用就填**精播版**。站点少但都是活着的，比"592 个里一半打不开"体验好得多。
+
+## 上游源（1 主 + 7 补）
+
+| 源 | 贡献 |
+|---|---|
+| Lightconer/tvbox-ysc-config（主） | 551 站点（决定 spider） |
+| Inliang/tvbox | +38 站点、9 直播 |
+| longge83/tvbox-merged 极速版 | +6 站点、22 直播、15 解析 |
+| hebijunge/tvbox-config 全量 | +7 站点 |
+| jiusanzhou/tvbox | +6 站点、9 直播、3 解析 |
+| TVboxorg/Tvbox 官方 | +2 站点、15 直播、10 解析 |
+| fswws/tvbox-source | +10 直播 |
+| gaotianliuyun/gao 0821 | +2 站点、15 直播、1 解析 |
+
+> 除主源外全部走 `!http-only`：只吃独立 http 站点，不碰别人的 jar。
+> 结果是 **575 站点 / 101 直播分组 / 114 解析**——直播分组偏多，需要的话可以裁。
 
 ## 每天做什么
 

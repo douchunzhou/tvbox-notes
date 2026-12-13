@@ -713,7 +713,9 @@ docker logs --tail 30 nanobot-gateway
 
 | 项 | 值 |
 |---|---|
-| **三档地址**（2026-12-13 新增） | **精播版** `/tvbox/config-quality.json`（≈22 站点，今天实测能连，不加载 jar）｜**轻量版** `/tvbox/config-lite.json`（≈71，全部 http 独立站点）｜**全量版** `/tvbox/config.json`（≈566，含 439 个 csp 站点，需 jar） |
+| **三档地址**（2026-12-13 新增） | **精播版** `/tvbox/config-quality.json`（**29 站点**，今天实测能连，不加载 jar）｜**轻量版** `/tvbox/config-lite.json`（**80**，全部 http 独立站点）｜**全量版** `/tvbox/config.json`（**575**，含 csp 站点，需 jar） |
+| 源数量（2026-12-13 扩源） | 1 主源 + **7 个补源**（含 Inliang / longge83 极速版 / hebijunge / jiusanzhou / TVboxorg / fswws 直播 / gao 0821），全部走 `!http-only` |
+| 当前总量 | sites 575 / **lives 101** / parses 114（补源把直播分组从 30 拉到 101，偏多，可裁） |
 | 对外地址（镜像，直播强） | `http://192.168.31.2/tvbox/inliang.json`（**2026-11-21 新增**） |
 | 健康报告 | `/tvbox/health.json`：三档站点数/字节、体检统计（alive/dead/timeout/unreachable）、源状态、黑名单命中、镜像信息 |
 | 状态页 | `http://192.168.31.2/tvbox/status.html`（**2026-11-21 改版**：霓虹深色仪表盘 + 大数字卡片 + 「电视里填哪个地址」置顶 + 小白 3 步教程折叠区；5 分钟自刷新；每次 sync 重新生成） |

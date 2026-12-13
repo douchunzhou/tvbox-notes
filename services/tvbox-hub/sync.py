@@ -46,10 +46,19 @@ def log(msg):
         pass
 
 
-def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        raw = r.read()
+def fetch(url, retries=2):
+    last = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                raw = r.read()
+            break
+        except Exception as e:
+            last = e
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(1.5)
     txt = raw.decode("utf-8", "ignore").strip()
     if txt.startswith("{"):
         return json.loads(txt)
